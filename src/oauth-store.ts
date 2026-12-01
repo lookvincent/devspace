@@ -62,6 +62,15 @@ export class SqliteOAuthStore {
     allowedRedirectHosts: string[],
   ): OAuthClientInformationFull {
     if (!client.redirect_uris.every((uri) => redirectHostAllowed(String(uri), allowedRedirectHosts))) {
+      // The client only sees a generic error, but the rejected host is exactly what an
+      // operator must add to oauth.allowedRedirectHosts, so surface it in the server log.
+      const rejected = client.redirect_uris
+        .map((uri) => String(uri))
+        .filter((uri) => !redirectHostAllowed(uri, allowedRedirectHosts));
+      console.warn(JSON.stringify({
+        event: "oauth_client_registration_rejected",
+        redirectUris: rejected,
+      }));
       throw new InvalidRequestError("Client redirect_uri is not allowed for this DevSpace server");
     }
 

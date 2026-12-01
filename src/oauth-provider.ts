@@ -142,22 +142,30 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
     params: AuthorizationParams,
     res: Response,
   ): Promise<void> {
-    if (!params.resource || !this.isResourceAllowed(params.resource)) {
-      throw new InvalidRequestError("Invalid or missing OAuth resource");
+    // Both parameters are optional for clients: OAuth makes `scope` optional and
+    // simplified MCP clients omit the RFC 8707 `resource` parameter. Fall back to
+    // this server's own resource and configured scopes so such a client receives a
+    // usable token instead of failing the flow or getting an empty-scope token that
+    // every MCP request rejects with insufficient_scope.
+    const resource = params.resource ?? this.resourceServerUrl;
+    if (!this.isResourceAllowed(resource)) {
+      throw new InvalidRequestError("Invalid OAuth resource");
     }
+    const scopes = params.scopes?.length ? params.scopes : this.config.scopes;
 
-    if (!requestedScopesAllowed(params.scopes ?? [], this.config.scopes)) {
+    if (!requestedScopesAllowed(scopes, this.config.scopes)) {
       throw new InvalidRequestError("Requested scope is not supported");
     }
+    const normalized: AuthorizationParams = { ...params, scopes, resource };
 
     if (res.req.method !== "POST") {
       res.status(200).setHeader("Content-Type", "text/html; charset=utf-8");
       res.send(
         formHtml({
           clientName: client.client_name ?? client.client_id,
-          scopes: params.scopes ?? this.config.scopes,
-          resource: params.resource,
-          fields: authorizationFormFields(client, params),
+          scopes,
+          resource,
+          fields: authorizationFormFields(client, normalized),
         }),
       );
 
@@ -172,9 +180,9 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
         formHtml({
           error: "The Owner password was not accepted.",
           clientName: client.client_name ?? client.client_id,
-          scopes: params.scopes ?? this.config.scopes,
-          resource: params.resource,
-          fields: authorizationFormFields(client, params),
+          scopes,
+          resource,
+          fields: authorizationFormFields(client, normalized),
         }),
       );
 
@@ -184,14 +192,13 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
     const code = `code-${randomUUID()}`;
     this.codes.set(code, {
       clientId: client.client_id,
-      params,
+      params: normalized,
       expiresAtMs: Date.now() + CODE_TTL_MS,
     });
 
-    const redirectUrl = new URL(params.redirectUri);
+    const redirectUrl = new URL(normalized.redirectUri);
     redirectUrl.searchParams.set("code", code);
-
-    if (params.state !== undefined) redirectUrl.searchParams.set("state", params.state);
+    if (normalized.state !== undefined) redirectUrl.searchParams.set("state", normalized.state);
     res.redirect(302, redirectUrl.href);
   }
 
@@ -223,7 +230,9 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
 
     this.codes.delete(authorizationCode);
 
-    return this.issueTokens(client.client_id, record.params.scopes ?? this.config.scopes, record.params.resource);
+    const scopes = record.params.scopes?.length ? record.params.scopes : this.config.scopes;
+
+    return this.issueTokens(client.client_id, scopes, record.params.resource);
   }
 
   async exchangeRefreshToken(
@@ -249,7 +258,7 @@ export class SingleUserOAuthProvider implements OAuthServerProvider {
       throw new InvalidGrantError("Invalid resource");
     }
 
-    const requestedScopes = scopes ?? record.scopes;
+    const requestedScopes = scopes && scopes.length > 0 ? scopes : record.scopes;
 
     if (!requestedScopes.every((scope) => record.scopes.includes(scope))) {
       throw new AccessDeniedError("Refresh token cannot grant requested scopes");
